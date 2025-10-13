@@ -6,6 +6,10 @@
 (define-constant err-insufficient-payment (err u104))
 (define-constant err-invalid-listing (err u105))
 
+(define-constant err-invalid-rating (err u106))
+(define-constant err-not-purchased (err u107))
+(define-constant err-already-rated (err u108))
+
 (define-data-var next-listing-id uint u1)
 (define-data-var platform-fee uint u250)
 
@@ -165,5 +169,66 @@
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
     (try! (as-contract (stx-transfer? (stx-get-balance tx-sender) tx-sender contract-owner)))
     (ok true)
+  )
+)
+
+
+(define-map listing-ratings
+  { listing-id: uint, buyer: principal }
+  { rating: uint, reviewed-at: uint }
+)
+
+(define-map farmer-reputation
+  principal
+  { total-ratings: uint, sum-ratings: uint }
+)
+
+(define-public (rate-listing (listing-id uint) (rating uint))
+  (let (
+    (listing (unwrap! (map-get? data-listings listing-id) err-not-found))
+    (purchase-key { listing-id: listing-id, buyer: tx-sender })
+    (rating-key { listing-id: listing-id, buyer: tx-sender })
+    (existing-rating (map-get? listing-ratings rating-key))
+    (farmer (get farmer listing))
+    (current-rep (default-to { total-ratings: u0, sum-ratings: u0 } 
+                              (map-get? farmer-reputation farmer)))
+  )
+    (asserts! (and (>= rating u1) (<= rating u5)) err-invalid-rating)
+    (asserts! (is-some (map-get? data-purchases purchase-key)) err-not-purchased)
+    (asserts! (is-none existing-rating) err-already-rated)
+    
+    (map-set listing-ratings rating-key
+      { rating: rating, reviewed-at: stacks-block-height }
+    )
+    
+    (map-set farmer-reputation farmer
+      {
+        total-ratings: (+ (get total-ratings current-rep) u1),
+        sum-ratings: (+ (get sum-ratings current-rep) rating)
+      }
+    )
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-listing-rating (listing-id uint) (buyer principal))
+  (map-get? listing-ratings { listing-id: listing-id, buyer: buyer })
+)
+
+(define-read-only (get-farmer-reputation (farmer principal))
+  (map-get? farmer-reputation farmer)
+)
+
+(define-read-only (get-farmer-average-rating (farmer principal))
+  (let ((rep (map-get? farmer-reputation farmer)))
+    (match rep
+      reputation 
+        (if (> (get total-ratings reputation) u0)
+          (some (/ (* (get sum-ratings reputation) u100) (get total-ratings reputation)))
+          none
+        )
+      none
+    )
   )
 )
