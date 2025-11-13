@@ -10,6 +10,10 @@
 (define-constant err-not-purchased (err u107))
 (define-constant err-already-rated (err u108))
 
+(define-constant err-invalid-duration (err u109))
+(define-constant err-subscription-expired (err u110))
+(define-constant err-no-subscription-plan (err u111))
+
 (define-data-var next-listing-id uint u1)
 (define-data-var platform-fee uint u250)
 
@@ -229,6 +233,104 @@
           none
         )
       none
+    )
+  )
+)
+
+(define-map subscription-plans
+  uint
+  {
+    monthly-price: uint,
+    quarterly-price: uint,
+    yearly-price: uint,
+    plan-active: bool
+  }
+)
+
+(define-map active-subscriptions
+  { listing-id: uint, subscriber: principal }
+  {
+    expires-at: uint,
+    subscription-type: (string-ascii 10),
+    subscribed-at: uint
+  }
+)
+
+(define-public (create-subscription-plan 
+  (listing-id uint)
+  (monthly-price uint)
+  (quarterly-price uint)
+  (yearly-price uint))
+  (let ((listing (unwrap! (map-get? data-listings listing-id) err-not-found)))
+    (asserts! (is-eq tx-sender (get farmer listing)) err-unauthorized)
+    (asserts! (and (> monthly-price u0) (> quarterly-price u0) (> yearly-price u0)) err-invalid-listing)
+    (map-set subscription-plans listing-id
+      {
+        monthly-price: monthly-price,
+        quarterly-price: quarterly-price,
+        yearly-price: yearly-price,
+        plan-active: true
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (subscribe-to-data (listing-id uint) (duration (string-ascii 10)))
+  (let (
+    (listing (unwrap! (map-get? data-listings listing-id) err-not-found))
+    (plan (unwrap! (map-get? subscription-plans listing-id) err-no-subscription-plan))
+    (sub-key { listing-id: listing-id, subscriber: tx-sender })
+    (price (if (is-eq duration "monthly") (get monthly-price plan)
+            (if (is-eq duration "quarterly") (get quarterly-price plan)
+            (if (is-eq duration "yearly") (get yearly-price plan) u0))))
+    (blocks (if (is-eq duration "monthly") u4320
+            (if (is-eq duration "quarterly") u12960
+            (if (is-eq duration "yearly") u52560 u0))))
+    (platform-cut (/ (* price (var-get platform-fee)) u10000))
+    (farmer-cut (- price platform-cut))
+    (farmer (get farmer listing))
+  )
+    (asserts! (get plan-active plan) err-not-found)
+    (asserts! (> price u0) err-invalid-duration)
+    (try! (stx-transfer? price tx-sender (as-contract tx-sender)))
+    (map-set active-subscriptions sub-key
+      {
+        expires-at: (+ stacks-block-height blocks),
+        subscription-type: duration,
+        subscribed-at: stacks-block-height
+      }
+    )
+    (map-set farmer-earnings farmer 
+      (+ (default-to u0 (map-get? farmer-earnings farmer)) farmer-cut)
+    )
+    (ok true)
+  )
+)
+
+(define-public (renew-subscription (listing-id uint))
+  (let (
+    (sub-key { listing-id: listing-id, subscriber: tx-sender })
+    (subscription (unwrap! (map-get? active-subscriptions sub-key) err-not-found))
+    (duration (get subscription-type subscription))
+  )
+    (subscribe-to-data listing-id duration)
+  )
+)
+
+(define-read-only (get-subscription-plan (listing-id uint))
+  (map-get? subscription-plans listing-id)
+)
+
+(define-read-only (get-subscription-status (listing-id uint) (subscriber principal))
+  (map-get? active-subscriptions { listing-id: listing-id, subscriber: subscriber })
+)
+
+(define-read-only (has-active-subscription (listing-id uint) (subscriber principal))
+  (let ((sub (map-get? active-subscriptions { listing-id: listing-id, subscriber: subscriber })))
+    (match sub
+      subscription (> (get expires-at subscription) stacks-block-height)
+      false
     )
   )
 )
